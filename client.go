@@ -409,6 +409,7 @@ type Iterator[T any, F any] struct {
 	maxPages, pages, index int
 	page                   Page[T]
 	cursor                 *string
+	seen                   map[string]struct{}
 	done                   bool
 }
 
@@ -441,10 +442,18 @@ func NewPaymentChannelIterator(service *PaymentChannelsService, filters PaymentC
 	)
 }
 func newIterator[T any, F any](fetch func(context.Context, F) (Page[T], error), filters F, maxPages int, readCursor func(F) *string, writeCursor func(*F, string)) *Iterator[T, F] {
-	iterator := &Iterator[T, F]{fetch: fetch, filters: filters, maxPages: maxPages, readCursor: readCursor, writeCursor: writeCursor}
+	iterator := &Iterator[T, F]{
+		fetch:       fetch,
+		filters:     filters,
+		maxPages:    maxPages,
+		readCursor:  readCursor,
+		writeCursor: writeCursor,
+		seen:        make(map[string]struct{}),
+	}
 	if value := readCursor(filters); value != nil && *value != "" {
 		cursor := *value
 		iterator.cursor = &cursor
+		iterator.seen[cursor] = struct{}{}
 	}
 	return iterator
 }
@@ -472,10 +481,14 @@ func (i *Iterator[T, F]) Next(ctx context.Context) (T, bool, error) {
 		if page.NextCursor == nil || *page.NextCursor == "" {
 			i.done = true
 		} else {
-			if i.cursor != nil && *page.NextCursor == *i.cursor {
+			cursor := *page.NextCursor
+			if i.seen == nil {
+				i.seen = make(map[string]struct{})
+			}
+			if _, repeated := i.seen[cursor]; repeated {
 				return zero, false, errors.New("Paymos API returned the same pagination cursor twice")
 			}
-			cursor := *page.NextCursor
+			i.seen[cursor] = struct{}{}
 			i.cursor = &cursor
 			i.writeCursor(&i.filters, cursor)
 		}

@@ -551,3 +551,41 @@ func TestInvoiceProductsConformance(t *testing.T) {
 		}
 	})
 }
+
+func TestIteratorRejectsNonAdjacentCursorCycle(t *testing.T) {
+	pages := []string{
+		`{"items":[{"invoice_id":"inv_1"}],"next_cursor":"cur_a"}`,
+		`{"items":[{"invoice_id":"inv_2"}],"next_cursor":"cur_b"}`,
+		`{"items":[{"invoice_id":"inv_3"}],"next_cursor":"cur_a"}`,
+	}
+	calls := 0
+	transport := roundTripper(func(r *http.Request) (*http.Response, error) {
+		body := pages[calls]
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	client, err := NewClient("pk_test_key", "sk_test_secret", WithHTTPClient(transport), WithRetry(0, 0), WithClock(func() time.Time { return time.Unix(1700000000, 0) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iter := NewInvoiceIterator(client.Invoices, InvoiceListParams{}, 10)
+	var ids []string
+	var iterErr error
+	for {
+		item, ok, err := iter.Next(context.Background())
+		if err != nil {
+			iterErr = err
+			break
+		}
+		if !ok {
+			break
+		}
+		ids = append(ids, item.InvoiceID)
+	}
+	if iterErr == nil || !strings.Contains(iterErr.Error(), "pagination cursor") {
+		t.Fatalf("expected repeated pagination cursor error, got %v (items=%v)", iterErr, ids)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 requests before rejecting A->B->A cycle, got %d", calls)
+	}
+}

@@ -1,9 +1,15 @@
 # Paymos Go SDK
 
+**English** | [简体中文](README.zh-CN.md) | [Русский](README.ru.md) | [Español](README.es.md) | [Deutsch](README.de.md) | [Türkçe](README.tr.md)
+
 Official dependency-free Go client for the Paymos Merchant API — invoices,
 withdrawals, balances, and static per-customer wallets with their confirmed-deposit
 feed. All network methods accept `context.Context`; signing, retries, cursor traversal and webhook
 verification follow the shared Paymos SDK conformance contract.
+
+[![Watch: Paymos API Quickstart in 10 Minutes — Sandbox to Signed Webhooks](https://i.ytimg.com/vi/aHQfHszuRBo/maxresdefault.jpg)](https://www.youtube.com/watch?v=aHQfHszuRBo)
+
+> **Video walkthrough (1:22, subtitles in 6 languages):** [Watch on YouTube](https://www.youtube.com/watch?v=aHQfHszuRBo)
 
 ```bash
 go get github.com/Paymos-labs/go-sdk/v2@latest
@@ -87,6 +93,9 @@ read its rails, then poll the confirmed-deposit feed and persist the cursor:
 channel, err := client.PaymentChannels.Create(ctx, paymos.CreatePaymentChannelParams{
 	ProjectID: "prj_...", ExternalID: "customer_42",
 })
+if err != nil {
+	return err
+}
 for _, rail := range channel.Networks {
 	if rail.Address == nil {
 		continue // this rail has not provisioned yet
@@ -98,25 +107,34 @@ feed, err := client.PaymentChannelDeposits.Read(ctx, paymos.PaymentChannelDeposi
 	Cursor: savedCursor, // *string, nil on the very first poll
 	Limit:  100,
 })
-for _, deposit := range feed.Items {
-	creditDeposit(ctx, deposit) // one credit per deposit.ID, see below
+if err != nil {
+	return err // never advance savedCursor when Read fails
 }
-saveCursor(feed.NextCursor)
+for _, deposit := range feed.Items {
+	if err := creditDeposit(ctx, deposit); err != nil {
+		return err // never advance savedCursor before every deposit is durably committed
+	}
+}
+if err := saveCursor(feed.NextCursor); err != nil {
+	return err
+}
 ```
 
 Four things that bite a caller who guesses. Repeating the same `ExternalID`
 returns the **same** channel — `200` instead of `201`, and both bodies are a
 channel, so calling this on every checkout is safe: a repeat is not a duplicate
-and not an error. A rail's `Address` is nil until that rail finishes
-provisioning and never changes once set, so nil means "not yet", not "no
-address". A nil `MinimumDeposit` means "we cannot quote a minimum right now",
-never "there is no minimum" — reading it as zero is how a merchant accepts a
-deposit that lands below the live minimum and is never credited. And
-`NextCursor` is never empty, not even on a page with no items: store it and
-resume from it, and do not loop until it is empty the way `NewInvoiceIterator`
-does, because that loop either spins forever or stops on the first quiet page
-and leaves reconciliation silently behind. `ConfirmedFrom` is the first poll's
-lower bound only; afterwards the stored cursor is the resume mechanism.
+and not an error. The channel identity is stable, while a rail's `Address` is
+nil until that rail finishes provisioning and may be replaced later if a
+network route rotates (always read the current address from the channel or
+handle replacement notices). A nil `MinimumDeposit` means "we cannot quote a
+minimum right now", never "there is no minimum" — reading it as zero is how a
+merchant accepts a deposit that lands below the live minimum and is never
+credited. And `NextCursor` is never empty, not even on a page with no items:
+store it and resume from it, and do not loop until it is empty the way
+`NewInvoiceIterator` does, because that loop either spins forever or stops on
+the first quiet page and leaves reconciliation silently behind. Keep the
+original feed filter parameters (including `ConfirmedFrom` if used) consistent
+on every subsequent poll with the stored cursor.
 
 ```go
 verifier, _ := paymos.NewWebhookVerifier(os.Getenv("PAYMOS_WEBHOOK_SECRET"), 5*time.Minute)
