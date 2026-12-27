@@ -81,6 +81,67 @@ for _, item := range cartInvoice.Order.Products {
 
 Sınırlı imleç gezintisi için `NewInvoiceIterator` ve `NewWithdrawalIterator` kullanın. Başarısız yanıtlar durum kodunu, yanıt gövdesini, sorun ayrıntılarını (*problem details*), hata türünü (*error kind*), alanı ve `Retry-After` değerini koruyan `*paymos.APIError` döndürür.
 
+### Katalog, kurlar ve ödeme yöntemleri
+
+```go
+// Herkese açık varlık ve ağ kataloğu — GET /v1/catalog (API anahtarı veya HMAC başlığı olmadan)
+catalog, err := client.Catalog.Get(ctx)
+
+// Güncel kurlar — GET /v1/rates (Payment pk_ veya Payout rk_ anahtarı)
+rates, err := client.Rates.Get(ctx, paymos.RatesParams{
+	Currency: []string{"USDT", "USDC"},
+	Fiat:     []string{"USD", "EUR"},
+})
+
+// Proje ödeme yöntemleri ve PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (pk_ anahtarı)
+methods, err := client.Projects.PaymentMethods(ctx, "prj_...")
+fmt.Println(methods.PaymentWindowSeconds, len(methods.Items))
+```
+
+### Çekimler, komisyon tahmini ve idempotans
+
+Çekim oluşturmadan önce bir Payout anahtarıyla (`rk_test_...` veya `rk_live_...`) uygun ağları, alt limitleri, komisyonları ve `warm`/`cold` hedef tahminini kontrol edin:
+
+```go
+options, err := client.Withdrawals.Options(ctx)
+estimate, err := client.Withdrawals.Estimate(ctx, paymos.EstimateWithdrawalParams{
+	Currency:           "USDT",
+	Network:            "TRC20",
+	DestinationAddress: strPtr("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
+	Amount:             strPtr("50.00"),
+})
+fmt.Println(estimate.Fee, estimate.DestinationState, estimate.Blockers)
+
+withdrawal, err := client.Withdrawals.Create(ctx, paymos.CreateWithdrawalParams{
+	DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+	Network:            "TRC20",
+	Currency:           "USDT",
+	Amount:             "50.00",
+	ExternalOrderID:    "payout_2026_05_01_001",
+	MaxFee:             strPtr("2.00"), // isteğe bağlı komisyon tavanı
+})
+var apiErr *paymos.APIError
+if errors.As(err, &apiErr) && apiErr.Status == 409 {
+	switch apiErr.Code() {
+	case "withdrawal_fee_exceeded":
+		fmt.Println(apiErr.ActualFee(), apiErr.MaxFee())
+	case "withdrawal_idempotency_conflict":
+		fmt.Println(apiErr.ExistingWithdrawalID(), apiErr.ConflictingFields())
+	}
+}
+
+// Çekim ağa yayınlandıktan sonra liste öğelerinde TxHash ve ExplorerURL yer alır
+page, err := client.Withdrawals.List(ctx, paymos.WithdrawalListParams{
+	Status: []paymos.WithdrawalStatus{paymos.WithdrawalCompleted},
+	Limit:  20,
+})
+for _, item := range page.Items {
+	fmt.Println(item.WithdrawalID, item.TxHash, item.ExplorerURL)
+}
+```
+
+`MaxFee` tanımlandığında canlı ağ komisyonu tavanı aşarsa işlem `409 withdrawal_fee_exceeded` (`apiErr.ActualFee()`, `apiErr.MaxFee()`) ile reddedilir. `Withdrawals.Create` tekrarda parametreleri sıkı biçimde doğrular: aynı `ExternalOrderID` ve birebir aynı parametrelerle tekrar çağrı HTTP `200` ile `Idempotent-Replayed: true` döndürür; farklı parametrelerde `*paymos.APIError` (`409 withdrawal_idempotency_conflict`, `apiErr.ExistingWithdrawalID()` ve `apiErr.ConflictingFields()`) döner.
+
 Ödeme kanalı, tek bir ödeyiciye ait yeniden kullanılabilir yatırma adresleri kümesidir. Kanalı oluşturun, ağlarını okuyun, ardından onaylanmış yatırım akışını yoklayın ve imleci kalıcı olarak kaydedin:
 
 ```go

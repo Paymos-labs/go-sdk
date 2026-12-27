@@ -81,6 +81,67 @@ for _, item := range cartInvoice.Order.Products {
 
 使用 `NewInvoiceIterator` 和 `NewWithdrawalIterator` 进行带页数上限的游标遍历。非成功响应会返回 `*paymos.APIError`，其中完整保留 HTTP 状态码、响应体、错误详情（problem details）、错误类别（error kind）、字段名以及 `Retry-After`。
 
+### 目录查询、汇率与项目支付方式
+
+```go
+// 公开资产与网络目录 — GET /v1/catalog（不发送 API 密钥或 HMAC 请求头）
+catalog, err := client.Catalog.Get(ctx)
+
+// 实时汇率 — GET /v1/rates（支持 pk_ 或 rk_ 密钥）
+rates, err := client.Rates.Get(ctx, paymos.RatesParams{
+	Currency: []string{"USDT", "USDC"},
+	Fiat:     []string{"USD", "EUR"},
+})
+
+// 项目支付方式与 PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods（需要 pk_ 密钥）
+methods, err := client.Projects.PaymentMethods(ctx, "prj_...")
+fmt.Println(methods.PaymentWindowSeconds, len(methods.Items))
+```
+
+### 提现、费用预估与幂等校验
+
+发起提现前，使用出款密钥（`rk_test_...` 或 `rk_live_...`）查询可用网络、最低限额、手续费以及目标地址的 `warm`/`cold` 预估：
+
+```go
+options, err := client.Withdrawals.Options(ctx)
+estimate, err := client.Withdrawals.Estimate(ctx, paymos.EstimateWithdrawalParams{
+	Currency:           "USDT",
+	Network:            "TRC20",
+	DestinationAddress: strPtr("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
+	Amount:             strPtr("50.00"),
+})
+fmt.Println(estimate.Fee, estimate.DestinationState, estimate.Blockers)
+
+withdrawal, err := client.Withdrawals.Create(ctx, paymos.CreateWithdrawalParams{
+	DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+	Network:            "TRC20",
+	Currency:           "USDT",
+	Amount:             "50.00",
+	ExternalOrderID:    "payout_2026_05_01_001",
+	MaxFee:             strPtr("2.00"), // 可选手续费上限
+})
+var apiErr *paymos.APIError
+if errors.As(err, &apiErr) && apiErr.Status == 409 {
+	switch apiErr.Code() {
+	case "withdrawal_fee_exceeded":
+		fmt.Println(apiErr.ActualFee(), apiErr.MaxFee())
+	case "withdrawal_idempotency_conflict":
+		fmt.Println(apiErr.ExistingWithdrawalID(), apiErr.ConflictingFields())
+	}
+}
+
+// 广播上链后，提现列表条目包含可选的 TxHash 与 ExplorerURL
+page, err := client.Withdrawals.List(ctx, paymos.WithdrawalListParams{
+	Status: []paymos.WithdrawalStatus{paymos.WithdrawalCompleted},
+	Limit:  20,
+})
+for _, item := range page.Items {
+	fmt.Println(item.WithdrawalID, item.TxHash, item.ExplorerURL)
+}
+```
+
+传入 `MaxFee` 可在实时手续费超过上限时直接拒绝出款（`409 withdrawal_fee_exceeded`，附带 `apiErr.ActualFee()` 与 `apiErr.MaxFee()`）。`Withdrawals.Create` 在重放时严格校验参数：相同 `ExternalOrderID` 且参数完全一致返回 HTTP `200` 与 `Idempotent-Replayed: true`，参数不一致则返回 `*paymos.APIError`（`409 withdrawal_idempotency_conflict`），可通过 `apiErr.ExistingWithdrawalID()` 和 `apiErr.ConflictingFields()` 查看冲突详情。
+
 支付通道是单个付款人专属的可复用充值地址集合。先创建通道并读取其各网络状态，再轮询已确认充值流并持久化保存游标：
 
 ```go

@@ -14,13 +14,17 @@ type ProblemError struct {
 	Message string  `json:"message"`
 }
 type Problem struct {
-	Type   string         `json:"type"`
-	Title  string         `json:"title"`
-	Status int            `json:"status"`
-	Detail string         `json:"detail"`
-	Code   string         `json:"code"`
-	Field  *string        `json:"field"`
-	Errors []ProblemError `json:"errors"`
+	Type                 string         `json:"type"`
+	Title                string         `json:"title"`
+	Status               int            `json:"status"`
+	Detail               string         `json:"detail"`
+	Code                 string         `json:"code"`
+	Field                *string        `json:"field"`
+	Errors               []ProblemError `json:"errors"`
+	ActualFee            *string        `json:"actual_fee,omitempty"`
+	MaxFee               *string        `json:"max_fee,omitempty"`
+	ExistingWithdrawalID *string        `json:"existing_withdrawal_id,omitempty"`
+	ConflictingFields    []string       `json:"conflicting_fields,omitempty"`
 }
 
 type APIError struct {
@@ -45,6 +49,18 @@ func (e *APIError) Code() string {
 }
 func (e *APIError) Field() *string {
 	return e.Problem.Field
+}
+func (e *APIError) ActualFee() *string {
+	return e.Problem.ActualFee
+}
+func (e *APIError) MaxFee() *string {
+	return e.Problem.MaxFee
+}
+func (e *APIError) ExistingWithdrawalID() *string {
+	return e.Problem.ExistingWithdrawalID
+}
+func (e *APIError) ConflictingFields() []string {
+	return e.Problem.ConflictingFields
 }
 func (e *APIError) Kind() string {
 	switch e.Status {
@@ -98,19 +114,32 @@ func (e *APIError) RetryAfter() (time.Duration, bool) {
 func newAPIError(status int, body []byte, header http.Header) *APIError {
 	value := &APIError{Status: status, Body: append([]byte(nil), body...), Header: header.Clone()}
 	var wire struct {
-		Type   *string        `json:"type"`
-		Title  *string        `json:"title"`
-		Status *int           `json:"status"`
-		Detail *string        `json:"detail"`
-		Code   *string        `json:"code"`
-		Field  *string        `json:"field"`
-		Errors []ProblemError `json:"errors"`
+		Type                 *string        `json:"type"`
+		Title                *string        `json:"title"`
+		Status               *int           `json:"status"`
+		Detail               *string        `json:"detail"`
+		Code                 *string        `json:"code"`
+		Field                *string        `json:"field"`
+		Errors               []ProblemError `json:"errors"`
+		ActualFee            *string        `json:"actual_fee"`
+		MaxFee               *string        `json:"max_fee"`
+		ExistingWithdrawalID *string        `json:"existing_withdrawal_id"`
+		ConflictingFields    []string       `json:"conflicting_fields"`
 	}
 	if json.Unmarshal(body, &wire) == nil && wire.Status != nil && *wire.Status == status &&
 		wire.Type != nil && wire.Title != nil && wire.Detail != nil && wire.Code != nil {
 		value.Problem = Problem{
-			Type: *wire.Type, Title: *wire.Title, Status: *wire.Status,
-			Detail: *wire.Detail, Code: *wire.Code, Field: wire.Field, Errors: wire.Errors,
+			Type:                 *wire.Type,
+			Title:                *wire.Title,
+			Status:               *wire.Status,
+			Detail:               *wire.Detail,
+			Code:                 *wire.Code,
+			Field:                wire.Field,
+			Errors:               wire.Errors,
+			ActualFee:            wire.ActualFee,
+			MaxFee:               wire.MaxFee,
+			ExistingWithdrawalID: wire.ExistingWithdrawalID,
+			ConflictingFields:    wire.ConflictingFields,
 		}
 	}
 	return value

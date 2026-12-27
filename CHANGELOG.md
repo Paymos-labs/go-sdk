@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-27
+
+- feat(merchant-api): add discovery, rates, payout estimate/controls, project payment window, SDK/MCP/docs/Elsa parity
+
 ## [2.6.3] - 2026-12-08
 
 - fix(wave4b2): CMS pre-POST create durability, Drupal external refund backoff & uninstall invoice-history guards (BUG-1198)

@@ -81,6 +81,67 @@ for _, item := range cartInvoice.Order.Products {
 
 Usa `NewInvoiceIterator` y `NewWithdrawalIterator` para el recorrido acotado por cursores. Las respuestas no exitosas devuelven `*paymos.APIError`, que conserva el código de estado, el cuerpo de respuesta, los detalles del problema (*problem details*), la categoría de error (*error kind*), el campo y `Retry-After`.
 
+### Catálogo, tipos de cambio y métodos de pago
+
+```go
+// Catálogo público de activos y redes — GET /v1/catalog (sin clave API ni cabeceras HMAC)
+catalog, err := client.Catalog.Get(ctx)
+
+// Tipos de cambio — GET /v1/rates (clave Payment pk_ o Payout rk_)
+rates, err := client.Rates.Get(ctx, paymos.RatesParams{
+	Currency: []string{"USDT", "USDC"},
+	Fiat:     []string{"USD", "EUR"},
+})
+
+// Métodos de pago del proyecto y PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (clave pk_)
+methods, err := client.Projects.PaymentMethods(ctx, "prj_...")
+fmt.Println(methods.PaymentWindowSeconds, len(methods.Items))
+```
+
+### Retiros, estimación de comisión e idempotencia
+
+Usa una clave Payout (`rk_test_...` o `rk_live_...`) para consultar redes disponibles, mínimos, comisiones y la estimación `warm`/`cold` antes de crear un retiro:
+
+```go
+options, err := client.Withdrawals.Options(ctx)
+estimate, err := client.Withdrawals.Estimate(ctx, paymos.EstimateWithdrawalParams{
+	Currency:           "USDT",
+	Network:            "TRC20",
+	DestinationAddress: strPtr("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
+	Amount:             strPtr("50.00"),
+})
+fmt.Println(estimate.Fee, estimate.DestinationState, estimate.Blockers)
+
+withdrawal, err := client.Withdrawals.Create(ctx, paymos.CreateWithdrawalParams{
+	DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+	Network:            "TRC20",
+	Currency:           "USDT",
+	Amount:             "50.00",
+	ExternalOrderID:    "payout_2026_05_01_001",
+	MaxFee:             strPtr("2.00"), // límite máximo de comisión opcional
+})
+var apiErr *paymos.APIError
+if errors.As(err, &apiErr) && apiErr.Status == 409 {
+	switch apiErr.Code() {
+	case "withdrawal_fee_exceeded":
+		fmt.Println(apiErr.ActualFee(), apiErr.MaxFee())
+	case "withdrawal_idempotency_conflict":
+		fmt.Println(apiErr.ExistingWithdrawalID(), apiErr.ConflictingFields())
+	}
+}
+
+// Los elementos de Withdrawals.List incluyen TxHash y ExplorerURL opcionales al difundirse
+page, err := client.Withdrawals.List(ctx, paymos.WithdrawalListParams{
+	Status: []paymos.WithdrawalStatus{paymos.WithdrawalCompleted},
+	Limit:  20,
+})
+for _, item := range page.Items {
+	fmt.Println(item.WithdrawalID, item.TxHash, item.ExplorerURL)
+}
+```
+
+Pasar `MaxFee` rechaza el retiro con `409 withdrawal_fee_exceeded` (`apiErr.ActualFee()`, `apiErr.MaxFee()`) si la comisión real supera ese tope. `Withdrawals.Create` valida estrictamente los parámetros al reintentar: repetir el mismo `ExternalOrderID` con parámetros idénticos devuelve HTTP `200` con `Idempotent-Replayed: true`, mientras que cambiar parámetros devuelve `*paymos.APIError` (`409 withdrawal_idempotency_conflict`) con `apiErr.ExistingWithdrawalID()` y `apiErr.ConflictingFields()`.
+
 Un canal de pago es el conjunto reutilizable de direcciones de depósito de un pagador. Créalo, lee sus redes y después sondea el feed de depósitos confirmados persistiendo el cursor:
 
 ```go

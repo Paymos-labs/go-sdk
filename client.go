@@ -78,6 +78,9 @@ type Client struct {
 	PaymentChannelDeposits     *PaymentChannelDepositsService
 	Balances                   *BalancesService
 	System                     *SystemService
+	Catalog                    *CatalogService
+	Rates                      *RatesService
+	Projects                   *ProjectsService
 }
 
 func NewClient(apiKey, apiSecret string, options ...Option) (*Client, error) {
@@ -97,10 +100,17 @@ func NewClient(apiKey, apiSecret string, options ...Option) (*Client, error) {
 	c.PaymentChannelDeposits = &PaymentChannelDepositsService{c}
 	c.Balances = &BalancesService{c}
 	c.System = &SystemService{c}
+	c.Catalog = &CatalogService{c}
+	c.Rates = &RatesService{c}
+	c.Projects = &ProjectsService{c}
 	return c, nil
 }
 
 func (c *Client) request(ctx context.Context, method, path, query string, payload any, target any) error {
+	return c.requestWithAuth(ctx, method, path, query, payload, target, true)
+}
+
+func (c *Client) requestWithAuth(ctx context.Context, method, path, query string, payload any, target any, authenticated bool) error {
 	var body []byte
 	var err error
 	if payload != nil {
@@ -110,14 +120,18 @@ func (c *Client) request(ctx context.Context, method, path, query string, payloa
 		}
 	}
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
-		timestamp := strconv.FormatInt(c.clock().Unix(), 10)
 		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path+query, bytes.NewReader(body))
 		if err != nil {
 			return err
 		}
-		req.Header.Set("Authorization", AuthorizationHeader(c.apiKey, c.apiSecret, timestamp, method, path, query, body))
-		req.Header.Set("X-Request-Timestamp", timestamp)
-		req.Header.Set("Content-Type", "application/json")
+		if authenticated {
+			timestamp := strconv.FormatInt(c.clock().Unix(), 10)
+			req.Header.Set("Authorization", AuthorizationHeader(c.apiKey, c.apiSecret, timestamp, method, path, query, body))
+			req.Header.Set("X-Request-Timestamp", timestamp)
+			req.Header.Set("Content-Type", "application/json")
+		} else if len(body) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", "paymos-go/"+Version)
 		response, doErr := c.http.Do(req)
@@ -245,6 +259,12 @@ func (s *InvoicesService) SimulatePayment(ctx context.Context, id, stage string)
 
 type WithdrawalsService struct{ client *Client }
 
+func (s *WithdrawalsService) Options(ctx context.Context) (WithdrawalOptions, error) {
+	return object[WithdrawalOptions](ctx, s.client, "GET", "/v1/withdrawals/options", "", nil)
+}
+func (s *WithdrawalsService) Estimate(ctx context.Context, payload EstimateWithdrawalParams) (WithdrawalEstimate, error) {
+	return object[WithdrawalEstimate](ctx, s.client, "POST", "/v1/withdrawals/estimate", "", payload)
+}
 func (s *WithdrawalsService) Create(ctx context.Context, payload CreateWithdrawalParams) (Withdrawal, error) {
 	return object[Withdrawal](ctx, s.client, "POST", "/v1/withdrawals", "", payload)
 }
@@ -388,6 +408,36 @@ type SystemService struct{ client *Client }
 
 func (s *SystemService) Time(ctx context.Context) (ServerTime, error) {
 	return object[ServerTime](ctx, s.client, "GET", "/v1/time", "", nil)
+}
+
+type CatalogService struct{ client *Client }
+
+// Get fetches the public asset catalog anonymously (without Authorization or X-Request-Timestamp headers).
+func (s *CatalogService) Get(ctx context.Context) (Catalog, error) {
+	var value Catalog
+	err := s.client.requestWithAuth(ctx, "GET", "/v1/catalog", "", nil, &value, false)
+	return value, err
+}
+
+type RatesService struct{ client *Client }
+
+func (s *RatesService) Get(ctx context.Context, filters RatesParams) (Rates, error) {
+	query, err := BuildQuery(filters)
+	if err != nil {
+		return Rates{}, err
+	}
+	var value Rates
+	err = s.client.request(ctx, "GET", "/v1/rates", query, nil, &value)
+	return value, err
+}
+
+type ProjectsService struct{ client *Client }
+
+func (s *ProjectsService) PaymentMethods(ctx context.Context, projectID string) (ProjectPaymentMethods, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return ProjectPaymentMethods{}, errors.New("project ID is required")
+	}
+	return object[ProjectPaymentMethods](ctx, s.client, "GET", "/v1/projects/"+EncodePathSegment(projectID)+"/payment-methods", "", nil)
 }
 func object[T any](ctx context.Context, c *Client, method, path, query string, payload any) (T, error) {
 	var value T

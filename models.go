@@ -190,11 +190,12 @@ type InvoiceListItem struct {
 }
 
 type CreateWithdrawalParams struct {
-	DestinationAddress string `json:"destination_address"`
-	Network            string `json:"network"`
-	Currency           string `json:"currency"`
-	Amount             string `json:"amount"`
-	ExternalOrderID    string `json:"external_order_id"`
+	DestinationAddress string  `json:"destination_address"`
+	Network            string  `json:"network"`
+	Currency           string  `json:"currency"`
+	Amount             string  `json:"amount"`
+	ExternalOrderID    string  `json:"external_order_id"`
+	MaxFee             *string `json:"max_fee,omitempty"`
 }
 
 type WithdrawalListParams struct {
@@ -387,6 +388,116 @@ type PaymentChannelDepositFeedPage struct {
 type Balance struct {
 	Currency  string `json:"currency"`
 	Available string `json:"available"`
+}
+
+type CatalogItem struct {
+	Currency                  string  `json:"currency"`
+	Network                   string  `json:"network"`
+	ChainID                   int64   `json:"chain_id"`
+	TokenDecimals             int     `json:"token_decimals"`
+	WithdrawalAmountPrecision int     `json:"withdrawal_amount_precision"`
+	ContractAddress           *string `json:"contract_address,omitempty"`
+	DepositStatus             string  `json:"deposit_status"`
+	WithdrawalStatus          string  `json:"withdrawal_status"`
+	MinDeposit                *string `json:"min_deposit,omitempty"`
+	MinWithdrawal             *string `json:"min_withdrawal,omitempty"`
+}
+
+type Catalog struct {
+	MinInvoiceUSD  string        `json:"min_invoice_usd"`
+	MaxInvoiceUSD  string        `json:"max_invoice_usd"`
+	FiatCurrencies []string      `json:"fiat_currencies"`
+	Items          []CatalogItem `json:"items"`
+}
+
+type RatesParams struct {
+	Currency []string `json:"currency,omitempty"`
+	Fiat     []string `json:"fiat,omitempty"`
+}
+
+type RateItem struct {
+	Currency string `json:"currency"`
+	Fiat     string `json:"fiat"`
+	Rate     string `json:"rate"`
+	AsOf     int64  `json:"as_of"`
+}
+
+type Rates struct {
+	Items []RateItem `json:"items"`
+}
+
+type ProjectPaymentMethodItem struct {
+	Currency        string  `json:"currency"`
+	Network         string  `json:"network"`
+	ChainID         int64   `json:"chain_id"`
+	TokenDecimals   int     `json:"token_decimals"`
+	ContractAddress *string `json:"contract_address,omitempty"`
+	Status          string  `json:"status"`
+	MinDeposit      *string `json:"min_deposit,omitempty"`
+}
+
+type ProjectPaymentMethods struct {
+	ProjectID            string                     `json:"project_id"`
+	IsTest               bool                       `json:"is_test"`
+	MinInvoiceUSD        string                     `json:"min_invoice_usd"`
+	MaxInvoiceUSD        string                     `json:"max_invoice_usd"`
+	MaxDepositUSD        *string                    `json:"max_deposit_usd,omitempty"`
+	CustomerFeePercent   int                        `json:"customer_fee_percent"`
+	PaymentWindowSeconds int                        `json:"payment_window_seconds"`
+	FiatCurrencies       []string                   `json:"fiat_currencies"`
+	Items                []ProjectPaymentMethodItem `json:"items"`
+}
+
+type WithdrawalOptionItem struct {
+	Currency                  string  `json:"currency"`
+	Network                   string  `json:"network"`
+	ChainID                   int64   `json:"chain_id"`
+	TokenDecimals             int     `json:"token_decimals"`
+	WithdrawalAmountPrecision int     `json:"withdrawal_amount_precision"`
+	Status                    string  `json:"status"`
+	MinAmount                 *string `json:"min_amount,omitempty"`
+	Fee                       *string `json:"fee,omitempty"`
+	ColdDestinationFee        *string `json:"cold_destination_fee,omitempty"`
+}
+
+type WithdrawalLimits struct {
+	MaxAmountUSD      *string `json:"max_amount_usd,omitempty"`
+	MaxActive         *int    `json:"max_active,omitempty"`
+	FreeSlots         *int    `json:"free_slots,omitempty"`
+	WhitelistRequired bool    `json:"whitelist_required"`
+}
+
+type WithdrawalOptions struct {
+	IsTest bool                   `json:"is_test"`
+	Items  []WithdrawalOptionItem `json:"items"`
+	Limits WithdrawalLimits       `json:"limits"`
+}
+
+type EstimateWithdrawalParams struct {
+	Currency           string  `json:"currency"`
+	Network            string  `json:"network"`
+	DestinationAddress *string `json:"destination_address,omitempty"`
+	Amount             *string `json:"amount,omitempty"`
+}
+
+type WithdrawalEstimate struct {
+	Currency                  string   `json:"currency"`
+	Network                   string   `json:"network"`
+	TokenDecimals             int      `json:"token_decimals"`
+	WithdrawalAmountPrecision int      `json:"withdrawal_amount_precision"`
+	MinAmount                 string   `json:"min_amount"`
+	Fee                       string   `json:"fee"`
+	ColdDestinationFee        *string  `json:"cold_destination_fee,omitempty"`
+	DestinationState          string   `json:"destination_state"`
+	PricedBlind               bool     `json:"priced_blind"`
+	Binding                   bool     `json:"binding"`
+	EstimatedAt               int64    `json:"estimated_at"`
+	Amount                    *string  `json:"amount,omitempty"`
+	RecipientAmount           *string  `json:"recipient_amount,omitempty"`
+	TotalDebit                *string  `json:"total_debit,omitempty"`
+	AvailableBalance          string   `json:"available_balance"`
+	SufficientBalance         *bool    `json:"sufficient_balance,omitempty"`
+	Blockers                  []string `json:"blockers"`
 }
 
 type ServerTime struct {

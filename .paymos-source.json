@@ -1,6 +1,6 @@
 {
   "source_repository": "Paymos-labs/paymos",
   "source_path": "plugins/go-sdk",
-  "source_commit": "e647c2ade7f775d0bfd0a3d6b959c16c08e49fb2",
-  "version": "2.6.3"
+  "source_commit": "f454d1c5d347c2aaf4211ea63adaf87b601201b5",
+  "version": "2.7.0"
 }

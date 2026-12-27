@@ -86,6 +86,67 @@ Use `NewInvoiceIterator` and `NewWithdrawalIterator` for bounded cursor
 traversal. Non-success responses return `*paymos.APIError`, which preserves the
 status, response body, problem details, error kind, field, and `Retry-After`.
 
+### Discovery and exchange rates
+
+```go
+// Public asset and network catalog — GET /v1/catalog (no API key or HMAC headers)
+catalog, err := client.Catalog.Get(ctx)
+
+// Exchange rates — GET /v1/rates (Payment pk_ or Payout rk_ key)
+rates, err := client.Rates.Get(ctx, paymos.RatesParams{
+	Currency: []string{"USDT", "USDC"},
+	Fiat:     []string{"USD", "EUR"},
+})
+
+// Project payment methods and PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (pk_ key)
+methods, err := client.Projects.PaymentMethods(ctx, "prj_...")
+fmt.Println(methods.PaymentWindowSeconds, len(methods.Items))
+```
+
+### Withdrawals, fee estimates, and idempotency
+
+Use a Payout key (`rk_test_...` or `rk_live_...`) to inspect available networks, minimums, fees, and warm/cold destination estimates before creating a withdrawal:
+
+```go
+options, err := client.Withdrawals.Options(ctx)
+estimate, err := client.Withdrawals.Estimate(ctx, paymos.EstimateWithdrawalParams{
+	Currency:           "USDT",
+	Network:            "TRC20",
+	DestinationAddress: strPtr("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
+	Amount:             strPtr("50.00"),
+})
+fmt.Println(estimate.Fee, estimate.DestinationState, estimate.Blockers)
+
+withdrawal, err := client.Withdrawals.Create(ctx, paymos.CreateWithdrawalParams{
+	DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+	Network:            "TRC20",
+	Currency:           "USDT",
+	Amount:             "50.00",
+	ExternalOrderID:    "payout_2026_05_01_001",
+	MaxFee:             strPtr("2.00"), // optional fee ceiling
+})
+var apiErr *paymos.APIError
+if errors.As(err, &apiErr) && apiErr.Status == 409 {
+	switch apiErr.Code() {
+	case "withdrawal_fee_exceeded":
+		fmt.Println(apiErr.ActualFee(), apiErr.MaxFee())
+	case "withdrawal_idempotency_conflict":
+		fmt.Println(apiErr.ExistingWithdrawalID(), apiErr.ConflictingFields())
+	}
+}
+
+// Withdrawal list items include optional TxHash and ExplorerURL once broadcast
+page, err := client.Withdrawals.List(ctx, paymos.WithdrawalListParams{
+	Status: []paymos.WithdrawalStatus{paymos.WithdrawalCompleted},
+	Limit:  20,
+})
+for _, item := range page.Items {
+	fmt.Println(item.WithdrawalID, item.TxHash, item.ExplorerURL)
+}
+```
+
+Passing `MaxFee` rejects a payout with `409 withdrawal_fee_exceeded` (`apiErr.ActualFee()`, `apiErr.MaxFee()`) when the live network fee exceeds your cap. `Withdrawals.Create` validates parameters strictly on replay: reusing `ExternalOrderID` with identical parameters returns HTTP `200` with `Idempotent-Replayed: true`, while changing parameters returns `*paymos.APIError` (`409 withdrawal_idempotency_conflict`) exposing `apiErr.ExistingWithdrawalID()` and `apiErr.ConflictingFields()`.
+
 A payment channel is one payer's reusable set of deposit addresses. Create it,
 read its rails, then poll the confirmed-deposit feed and persist the cursor:
 

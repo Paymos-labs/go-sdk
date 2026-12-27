@@ -81,6 +81,67 @@ for _, item := range cartInvoice.Order.Products {
 
 Для ограниченного прохода по курсорам используйте `NewInvoiceIterator` и `NewWithdrawalIterator`. Неуспешные ответы возвращают `*paymos.APIError`, где сохраняются HTTP-статус, тело ответа, детали ошибки (problem details), категория ошибки, поле и `Retry-After`.
 
+### Каталог, курсы и методы оплаты
+
+```go
+// Публичный каталог активов и сетей — GET /v1/catalog (без API-ключа и HMAC-заголовков)
+catalog, err := client.Catalog.Get(ctx)
+
+// Актуальные курсы — GET /v1/rates (ключ pk_ или rk_)
+rates, err := client.Rates.Get(ctx, paymos.RatesParams{
+	Currency: []string{"USDT", "USDC"},
+	Fiat:     []string{"USD", "EUR"},
+})
+
+// Методы оплаты проекта и PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (ключ pk_)
+methods, err := client.Projects.PaymentMethods(ctx, "prj_...")
+fmt.Println(methods.PaymentWindowSeconds, len(methods.Items))
+```
+
+### Выводы, оценка комиссии и идемпотентность
+
+С ключом выплат (`rk_test_...` или `rk_live_...`) проверьте доступные сети, минимумы, комиссии и оценку адреса (`warm`/`cold`) до создания вывода:
+
+```go
+options, err := client.Withdrawals.Options(ctx)
+estimate, err := client.Withdrawals.Estimate(ctx, paymos.EstimateWithdrawalParams{
+	Currency:           "USDT",
+	Network:            "TRC20",
+	DestinationAddress: strPtr("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
+	Amount:             strPtr("50.00"),
+})
+fmt.Println(estimate.Fee, estimate.DestinationState, estimate.Blockers)
+
+withdrawal, err := client.Withdrawals.Create(ctx, paymos.CreateWithdrawalParams{
+	DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+	Network:            "TRC20",
+	Currency:           "USDT",
+	Amount:             "50.00",
+	ExternalOrderID:    "payout_2026_05_01_001",
+	MaxFee:             strPtr("2.00"), // необязательный потолок комиссии
+})
+var apiErr *paymos.APIError
+if errors.As(err, &apiErr) && apiErr.Status == 409 {
+	switch apiErr.Code() {
+	case "withdrawal_fee_exceeded":
+		fmt.Println(apiErr.ActualFee(), apiErr.MaxFee())
+	case "withdrawal_idempotency_conflict":
+		fmt.Println(apiErr.ExistingWithdrawalID(), apiErr.ConflictingFields())
+	}
+}
+
+// После отправки транзакции элементы списка содержат TxHash и ExplorerURL
+page, err := client.Withdrawals.List(ctx, paymos.WithdrawalListParams{
+	Status: []paymos.WithdrawalStatus{paymos.WithdrawalCompleted},
+	Limit:  20,
+})
+for _, item := range page.Items {
+	fmt.Println(item.WithdrawalID, item.TxHash, item.ExplorerURL)
+}
+```
+
+Поле `MaxFee` отклонит вывод с кодом `409 withdrawal_fee_exceeded` (`apiErr.ActualFee()`, `apiErr.MaxFee()`), если текущая комиссия сети превысит заданный предел. В `Withdrawals.Create` при повторе действует строгая проверка параметров: тот же `ExternalOrderID` с прежними параметрами вернёт HTTP `200` и заголовок `Idempotent-Replayed: true`, а изменённые параметры вернут `*paymos.APIError` (`409 withdrawal_idempotency_conflict`) с `apiErr.ExistingWithdrawalID()` и `apiErr.ConflictingFields()`.
+
 Платёжный канал — персональный набор многоразовых адресов пополнения одного плательщика. Создайте канал, прочитайте его сети, а затем опрашивайте ленту подтверждённых пополнений и сохраняйте курсор:
 
 ```go
