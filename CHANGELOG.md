@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-30
+
+- fix(plugins,sdks): harden webhook env parity, retry storms, SSRF, redirects & release scripts (Waves 3-10)
+
 ## [2.7.0] - 2026-12-27
 
 - feat(merchant-api): add discovery, rates, payout estimate/controls, project payment window, SDK/MCP/docs/Elsa parity

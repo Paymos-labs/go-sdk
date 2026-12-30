@@ -22,9 +22,32 @@ type Option func(*Client) error
 
 func WithBaseURL(value string) Option {
 	return func(c *Client) error {
-		value = strings.TrimRight(value, "/")
-		if value == "" {
+		if strings.TrimSpace(value) == "" {
 			return errors.New("base URL is required")
+		}
+		for i := 0; i < len(value); i++ {
+			b := value[i]
+			if b <= 0x20 || b == 0x7f || b == '%' || b == '?' || b == '#' || b == '@' || b == '\\' {
+				return errors.New("base URL must contain only scheme and authority without userinfo, query, fragment, or percent-encoding")
+			}
+		}
+		lower := strings.ToLower(value)
+		if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+			return errors.New("base URL must use HTTPS (HTTP is allowed only for loopback tests)")
+		}
+		sep := strings.Index(value, "://")
+		rest := value[sep+3:]
+		rawAuthority := rest
+		rawPath := ""
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			rawAuthority = rest[:slash]
+			rawPath = rest[slash:]
+		}
+		if rawAuthority == "" || strings.HasSuffix(rawAuthority, ":") {
+			return errors.New("base URL must contain a non-empty host")
+		}
+		if rawPath != "" && rawPath != "/" {
+			return errors.New("base URL must contain only scheme and authority without a path")
 		}
 		// The API secret signs every request, so the scheme here decides whether that credential
 		// is readable in transit. HTTPS in production; plain HTTP only against a loopback host,
@@ -33,12 +56,24 @@ func WithBaseURL(value string) Option {
 		if err != nil {
 			return fmt.Errorf("base URL is invalid: %w", err)
 		}
+		if parsed.Opaque != "" || parsed.User != nil || parsed.Host == "" || parsed.Hostname() == "" ||
+			parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" ||
+			parsed.RawPath != "" || (parsed.Path != "" && parsed.Path != "/") {
+			return errors.New("base URL must contain only scheme and authority")
+		}
+		if portStr := parsed.Port(); portStr != "" {
+			port, portErr := strconv.Atoi(portStr)
+			if portErr != nil || port < 1 || port > 65535 {
+				return errors.New("base URL port must be between 1 and 65535")
+			}
+		}
+		scheme := strings.ToLower(parsed.Scheme)
 		host := strings.ToLower(parsed.Hostname())
 		loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
-		if parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback) {
+		if scheme != "https" && !(scheme == "http" && loopback) {
 			return errors.New("base URL must use HTTPS (HTTP is allowed only for loopback tests)")
 		}
-		c.baseURL = value
+		c.baseURL = strings.TrimSuffix(value, "/")
 		return nil
 	}
 }
@@ -87,7 +122,7 @@ func NewClient(apiKey, apiSecret string, options ...Option) (*Client, error) {
 	if strings.TrimSpace(apiKey) == "" || strings.TrimSpace(apiSecret) == "" {
 		return nil, errors.New("api key and secret are required")
 	}
-	c := &Client{apiKey: apiKey, apiSecret: apiSecret, baseURL: "https://api.paymos.io", http: &http.Client{Timeout: 30 * time.Second}, maxRetries: 2, baseDelay: 150 * time.Millisecond, clock: time.Now}
+	c := &Client{apiKey: apiKey, apiSecret: apiSecret, baseURL: "https://api.paymos.io", http: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, maxRetries: 2, baseDelay: 150 * time.Millisecond, clock: time.Now}
 	for _, option := range options {
 		if err := option(c); err != nil {
 			return nil, err
@@ -228,7 +263,11 @@ func (s *InvoicesService) Create(ctx context.Context, payload CreateInvoiceParam
 	return object[Invoice](ctx, s.client, "POST", "/v1/invoices", "", payload)
 }
 func (s *InvoicesService) Get(ctx context.Context, id string) (Invoice, error) {
-	return object[Invoice](ctx, s.client, "GET", "/v1/invoices/"+EncodePathSegment(id), "", nil)
+	encodedID, err := requireID(id, "invoice ID")
+	if err != nil {
+		return Invoice{}, err
+	}
+	return object[Invoice](ctx, s.client, "GET", "/v1/invoices/"+encodedID, "", nil)
 }
 func (s *InvoicesService) List(ctx context.Context, filters InvoiceListParams) (Page[InvoiceListItem], error) {
 	query, err := BuildQuery(filters)
@@ -240,21 +279,33 @@ func (s *InvoicesService) List(ctx context.Context, filters InvoiceListParams) (
 	return value, err
 }
 func (s *InvoicesService) Cancel(ctx context.Context, id, reason string) (Invoice, error) {
-	if err := validReason(reason); err != nil {
+	encodedID, err := requireID(id, "invoice ID")
+	if err != nil {
 		return Invoice{}, err
 	}
-	return object[Invoice](ctx, s.client, "POST", "/v1/invoices/"+EncodePathSegment(id)+"/cancel", "", map[string]string{"reason": reason})
+	if err = validReason(reason); err != nil {
+		return Invoice{}, err
+	}
+	return object[Invoice](ctx, s.client, "POST", "/v1/invoices/"+encodedID+"/cancel", "", map[string]string{"reason": reason})
 }
 func (s *InvoicesService) ConfirmPayment(ctx context.Context, id, currency, network string) (Invoice, error) {
-	return object[Invoice](ctx, s.client, "POST", "/v1/invoices/"+EncodePathSegment(id)+"/confirm-payment", "", map[string]string{"currency": currency, "network": network})
+	encodedID, err := requireID(id, "invoice ID")
+	if err != nil {
+		return Invoice{}, err
+	}
+	return object[Invoice](ctx, s.client, "POST", "/v1/invoices/"+encodedID+"/confirm-payment", "", map[string]string{"currency": currency, "network": network})
 }
 func (s *InvoicesService) SimulatePayment(ctx context.Context, id, stage string) (Invoice, error) {
+	encodedID, err := requireID(id, "invoice ID")
+	if err != nil {
+		return Invoice{}, err
+	}
 	switch stage {
 	case "paid", "overpaid", "underpay", "cancel", "paid_late":
 	default:
 		return Invoice{}, errors.New("invalid simulation stage")
 	}
-	return object[Invoice](ctx, s.client, "POST", "/v1/sandbox/invoices/"+EncodePathSegment(id)+"/simulate-payment", "", map[string]string{"stage": stage})
+	return object[Invoice](ctx, s.client, "POST", "/v1/sandbox/invoices/"+encodedID+"/simulate-payment", "", map[string]string{"stage": stage})
 }
 
 type WithdrawalsService struct{ client *Client }
@@ -269,7 +320,11 @@ func (s *WithdrawalsService) Create(ctx context.Context, payload CreateWithdrawa
 	return object[Withdrawal](ctx, s.client, "POST", "/v1/withdrawals", "", payload)
 }
 func (s *WithdrawalsService) Get(ctx context.Context, id string) (Withdrawal, error) {
-	return object[Withdrawal](ctx, s.client, "GET", "/v1/withdrawals/"+EncodePathSegment(id), "", nil)
+	encodedID, err := requireID(id, "withdrawal ID")
+	if err != nil {
+		return Withdrawal{}, err
+	}
+	return object[Withdrawal](ctx, s.client, "GET", "/v1/withdrawals/"+encodedID, "", nil)
 }
 func (s *WithdrawalsService) List(ctx context.Context, filters WithdrawalListParams) (Page[Withdrawal], error) {
 	query, err := BuildQuery(filters)
@@ -281,23 +336,35 @@ func (s *WithdrawalsService) List(ctx context.Context, filters WithdrawalListPar
 	return value, err
 }
 func (s *WithdrawalsService) Cancel(ctx context.Context, id, reason string) (Withdrawal, error) {
-	if err := validReason(reason); err != nil {
+	encodedID, err := requireID(id, "withdrawal ID")
+	if err != nil {
 		return Withdrawal{}, err
 	}
-	return object[Withdrawal](ctx, s.client, "POST", "/v1/withdrawals/"+EncodePathSegment(id)+"/cancel", "", map[string]string{"reason": reason})
+	if err = validReason(reason); err != nil {
+		return Withdrawal{}, err
+	}
+	return object[Withdrawal](ctx, s.client, "POST", "/v1/withdrawals/"+encodedID+"/cancel", "", map[string]string{"reason": reason})
 }
 func (s *WithdrawalsService) SimulateCompletion(ctx context.Context, id string) (Withdrawal, error) {
-	return object[Withdrawal](ctx, s.client, "POST", "/v1/sandbox/withdrawals/"+EncodePathSegment(id)+"/simulate-completion", "", nil)
+	encodedID, err := requireID(id, "withdrawal ID")
+	if err != nil {
+		return Withdrawal{}, err
+	}
+	return object[Withdrawal](ctx, s.client, "POST", "/v1/sandbox/withdrawals/"+encodedID+"/simulate-completion", "", nil)
 }
 
 type RefundsService struct{ client *Client }
 
 // Simulate sets a terminal Sandbox refund status using the scoped Payment credential.
 func (s *RefundsService) Simulate(ctx context.Context, id, status string) (Refund, error) {
-	if strings.TrimSpace(id) == "" || (status != "completed" && status != "failed" && status != "cancelled") {
+	encodedID, err := requireID(id, "refund ID")
+	if err != nil {
+		return Refund{}, err
+	}
+	if status != "completed" && status != "failed" && status != "cancelled" {
 		return Refund{}, errors.New("a refund ID and terminal simulation status are required")
 	}
-	return object[Refund](ctx, s.client, "POST", "/v1/sandbox/refunds/"+EncodePathSegment(id)+"/simulate", "", map[string]string{"status": status})
+	return object[Refund](ctx, s.client, "POST", "/v1/sandbox/refunds/"+encodedID+"/simulate", "", map[string]string{"status": status})
 }
 
 // Create uses a caller-owned idempotency key; amounts and the recipient come from the server.
@@ -322,7 +389,11 @@ func (s *RefundsService) Create(ctx context.Context, invoiceID string, mode Refu
 	return refund, nil
 }
 func (s *RefundsService) Get(ctx context.Context, id string) (Refund, error) {
-	return object[Refund](ctx, s.client, "GET", "/v1/refunds/"+EncodePathSegment(id), "", nil)
+	encodedID, err := requireID(id, "refund ID")
+	if err != nil {
+		return Refund{}, err
+	}
+	return object[Refund](ctx, s.client, "GET", "/v1/refunds/"+encodedID, "", nil)
 }
 func (s *RefundsService) List(ctx context.Context, filters RefundListParams) (Page[Refund], error) {
 	query, err := BuildQuery(filters)
@@ -343,7 +414,11 @@ func (s *PaymentChannelsService) Create(ctx context.Context, payload CreatePayme
 	return object[PaymentChannel](ctx, s.client, "POST", "/v1/payment-channels", "", payload)
 }
 func (s *PaymentChannelsService) Get(ctx context.Context, id string) (PaymentChannel, error) {
-	return object[PaymentChannel](ctx, s.client, "GET", "/v1/payment-channels/"+EncodePathSegment(id), "", nil)
+	encodedID, err := requireID(id, "payment channel ID")
+	if err != nil {
+		return PaymentChannel{}, err
+	}
+	return object[PaymentChannel](ctx, s.client, "GET", "/v1/payment-channels/"+encodedID, "", nil)
 }
 
 // List is an ordinary keyset page: NextCursor is nil on the last one. Contrast
@@ -360,26 +435,42 @@ func (s *PaymentChannelsService) List(ctx context.Context, filters PaymentChanne
 
 // Block stops the channel accepting payments and returns the updated channel — it is not a void call.
 func (s *PaymentChannelsService) Block(ctx context.Context, id string) (PaymentChannel, error) {
-	return object[PaymentChannel](ctx, s.client, "POST", "/v1/payment-channels/"+EncodePathSegment(id)+"/block", "", nil)
+	encodedID, err := requireID(id, "payment channel ID")
+	if err != nil {
+		return PaymentChannel{}, err
+	}
+	return object[PaymentChannel](ctx, s.client, "POST", "/v1/payment-channels/"+encodedID+"/block", "", nil)
 }
 func (s *PaymentChannelsService) Unblock(ctx context.Context, id string) (PaymentChannel, error) {
-	return object[PaymentChannel](ctx, s.client, "POST", "/v1/payment-channels/"+EncodePathSegment(id)+"/unblock", "", nil)
+	encodedID, err := requireID(id, "payment channel ID")
+	if err != nil {
+		return PaymentChannel{}, err
+	}
+	return object[PaymentChannel](ctx, s.client, "POST", "/v1/payment-channels/"+encodedID+"/unblock", "", nil)
 }
 
 // SimulateDeposit is sandbox only — a production credential gets an error, not a deposit.
 func (s *PaymentChannelsService) SimulateDeposit(ctx context.Context, id string, payload SimulateDepositParams) (PaymentChannelDeposit, error) {
+	encodedID, err := requireID(id, "payment channel ID")
+	if err != nil {
+		return PaymentChannelDeposit{}, err
+	}
 	switch payload.Stage {
 	case "", SimulateDepositConfirming, SimulateDepositReorged, SimulateDepositConfirmed:
 	default:
 		return PaymentChannelDeposit{}, errors.New("invalid simulation stage")
 	}
-	return object[PaymentChannelDeposit](ctx, s.client, "POST", "/v1/sandbox/payment-channels/"+EncodePathSegment(id)+"/simulate-deposit", "", payload)
+	return object[PaymentChannelDeposit](ctx, s.client, "POST", "/v1/sandbox/payment-channels/"+encodedID+"/simulate-deposit", "", payload)
 }
 
 type PaymentChannelDepositsService struct{ client *Client }
 
 func (s *PaymentChannelDepositsService) Get(ctx context.Context, id string) (PaymentChannelDeposit, error) {
-	return object[PaymentChannelDeposit](ctx, s.client, "GET", "/v1/payment-channel-deposits/"+EncodePathSegment(id), "", nil)
+	encodedID, err := requireID(id, "deposit ID")
+	if err != nil {
+		return PaymentChannelDeposit{}, err
+	}
+	return object[PaymentChannelDeposit](ctx, s.client, "GET", "/v1/payment-channel-deposits/"+encodedID, "", nil)
 }
 
 // Read reads ONE page of the confirmed-deposit feed. It is deliberately not called List and
@@ -406,8 +497,11 @@ func (s *BalancesService) Get(ctx context.Context) ([]Balance, error) {
 
 type SystemService struct{ client *Client }
 
+// Time fetches server time anonymously (without Authorization or X-Request-Timestamp headers).
 func (s *SystemService) Time(ctx context.Context) (ServerTime, error) {
-	return object[ServerTime](ctx, s.client, "GET", "/v1/time", "", nil)
+	var value ServerTime
+	err := s.client.requestWithAuth(ctx, "GET", "/v1/time", "", nil, &value, false)
+	return value, err
 }
 
 type CatalogService struct{ client *Client }
@@ -434,10 +528,21 @@ func (s *RatesService) Get(ctx context.Context, filters RatesParams) (Rates, err
 type ProjectsService struct{ client *Client }
 
 func (s *ProjectsService) PaymentMethods(ctx context.Context, projectID string) (ProjectPaymentMethods, error) {
-	if strings.TrimSpace(projectID) == "" {
-		return ProjectPaymentMethods{}, errors.New("project ID is required")
+	encodedID, err := requireID(projectID, "project ID")
+	if err != nil {
+		return ProjectPaymentMethods{}, err
 	}
-	return object[ProjectPaymentMethods](ctx, s.client, "GET", "/v1/projects/"+EncodePathSegment(projectID)+"/payment-methods", "", nil)
+	return object[ProjectPaymentMethods](ctx, s.client, "GET", "/v1/projects/"+encodedID+"/payment-methods", "", nil)
+}
+func requireID(value, name string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", errors.New(name + " is required")
+	}
+	if trimmed == "." || trimmed == ".." {
+		return "", errors.New(name + " must not be a dot path segment")
+	}
+	return EncodePathSegment(value), nil
 }
 func object[T any](ctx context.Context, c *Client, method, path, query string, payload any) (T, error) {
 	var value T

@@ -479,7 +479,8 @@ func TestRefundCreateDoesNotFollowARedirect(t *testing.T) {
 	}))
 	defer api.Close()
 
-	client, err := NewClient("pk_test_x", "sk_test_y", WithBaseURL(api.URL))
+	shared := &http.Client{}
+	client, err := NewClient("pk_test_x", "sk_test_y", WithBaseURL(api.URL), WithHTTPClient(shared))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +492,38 @@ func TestRefundCreateDoesNotFollowARedirect(t *testing.T) {
 	if elsewhere != 0 {
 		t.Fatalf("the refund request was resent to the redirect target %d time(s)", elsewhere)
 	}
-	if _, ok := client.http.(*http.Client); !ok || client.http.(*http.Client).CheckRedirect != nil {
+	if shared.CheckRedirect != nil {
 		t.Fatal("the shared client must keep its own redirect policy")
+	}
+}
+
+func TestRefundsAndResourcesRejectDotSegmentAndEmptyIDs(t *testing.T) {
+	client := stubClient(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("invalid resource ID must fail before HTTP")
+		return nil, nil
+	})
+	ctx := context.Background()
+	for _, badID := range []string{"", "   ", ".", "..", " . ", " .. ", "\t..\n"} {
+		if _, err := client.Refunds.Get(ctx, badID); err == nil {
+			t.Fatalf("Refunds.Get(%q) must fail", badID)
+		}
+		if _, err := client.Refunds.Simulate(ctx, badID, "completed"); err == nil {
+			t.Fatalf("Refunds.Simulate(%q) must fail", badID)
+		}
+		if _, err := client.Invoices.Get(ctx, badID); err == nil {
+			t.Fatalf("Invoices.Get(%q) must fail", badID)
+		}
+		if _, err := client.Withdrawals.Get(ctx, badID); err == nil {
+			t.Fatalf("Withdrawals.Get(%q) must fail", badID)
+		}
+		if _, err := client.PaymentChannels.Get(ctx, badID); err == nil {
+			t.Fatalf("PaymentChannels.Get(%q) must fail", badID)
+		}
+		if _, err := client.PaymentChannelDeposits.Get(ctx, badID); err == nil {
+			t.Fatalf("PaymentChannelDeposits.Get(%q) must fail", badID)
+		}
+		if _, err := client.Projects.PaymentMethods(ctx, badID); err == nil {
+			t.Fatalf("Projects.PaymentMethods(%q) must fail", badID)
+		}
 	}
 }

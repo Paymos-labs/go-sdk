@@ -424,3 +424,71 @@ func TestProblemDetails409WithdrawalExtensions(t *testing.T) {
 		t.Fatalf("expected withdrawal_idempotency_conflict extensions, got %#v", err)
 	}
 }
+
+func TestBaseURLOriginValidation(t *testing.T) {
+	validCases := []struct {
+		input string
+		want  string
+	}{
+		{"https://api.paymos.io", "https://api.paymos.io"},
+		{"https://api.paymos.io/", "https://api.paymos.io"},
+		{"https://sandbox.paymos.io:8443/", "https://sandbox.paymos.io:8443"},
+		{"http://localhost:8080", "http://localhost:8080"},
+		{"http://localhost:8080/", "http://localhost:8080"},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"http://127.0.0.1:8080/", "http://127.0.0.1:8080"},
+		{"http://[::1]:8080", "http://[::1]:8080"},
+		{"http://[::1]:8080/", "http://[::1]:8080"},
+	}
+	for _, tc := range validCases {
+		client, err := NewClient("pk_test_key", "sk_test_secret", WithBaseURL(tc.input))
+		if err != nil {
+			t.Fatalf("expected valid base URL %q to succeed, got %v", tc.input, err)
+		}
+		if client.baseURL != tc.want {
+			t.Fatalf("base URL %q normalized to %q, want %q", tc.input, client.baseURL, tc.want)
+		}
+	}
+
+	invalidURLs := []string{
+		"",
+		"   ",
+		"http://api.paymos.io",
+		"http://example.com:8080",
+		"ftp://api.paymos.io",
+		"https://",
+		"https://:443",
+		"https://api.paymos.io:",
+		"https:api.paymos.io",
+		"https://api.paymos.io/v1",
+		"https://api.paymos.io/proxy",
+		"https://api.paymos.io//",
+		"https://api.paymos.io///",
+		"http://127.0.0.1:8080/v1",
+		"http://127.0.0.1:8080///",
+		"https://api.paymos.io/.",
+		"https://api.paymos.io/a/..",
+		"https://api.paymos.io?foo=bar",
+		"https://api.paymos.io/?foo=bar",
+		"https://api.paymos.io?",
+		"https://api.paymos.io#frag",
+		"https://api.paymos.io/#frag",
+		"https://api.paymos.io#",
+		"https://user:pass@api.paymos.io",
+		"https://user@api.paymos.io",
+		"https://:pass@api.paymos.io",
+		"https://@api.paymos.io",
+		"http://user:pass@127.0.0.1:8080",
+		"https://%6c%6f%63%61%6c%68%6f%73%74",
+		"http://%6c%6f%63%61%6c%68%6f%73%74:8080",
+		"https://api.paymos.io%2e",
+		"http://[::1%25eth0]:8080",
+		"https://api.paymos.io\\v1",
+		"https://api.paymos.io\r\n",
+	}
+	for _, raw := range invalidURLs {
+		if _, err := NewClient("pk_test_key", "sk_test_secret", WithBaseURL(raw)); err == nil {
+			t.Fatalf("expected invalid base URL %q to be rejected", raw)
+		}
+	}
+}

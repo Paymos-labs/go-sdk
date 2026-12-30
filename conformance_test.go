@@ -9,10 +9,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -587,5 +589,141 @@ func TestIteratorRejectsNonAdjacentCursorCycle(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("expected 3 requests before rejecting A->B->A cycle, got %d", calls)
+	}
+}
+
+func TestSystemTimeIsAnonymous(t *testing.T) {
+	clockCalled := false
+	var captured *http.Request
+	transport := roundTripper(func(r *http.Request) (*http.Response, error) {
+		captured = r
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(`{"server_time":1700000000}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+	client, err := NewClient(
+		"pk_test_key",
+		"sk_test_secret",
+		WithHTTPClient(transport),
+		WithRetry(0, 0),
+		WithClock(func() time.Time {
+			clockCalled = true
+			return time.Unix(1700000000, 0)
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.System.Time(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ServerTime != 1700000000 {
+		t.Fatalf("unexpected server_time: %d", result.ServerTime)
+	}
+	if clockCalled {
+		t.Fatal("anonymous GET /v1/time must not invoke clock for HMAC signing")
+	}
+	if captured == nil || captured.Method != "GET" || captured.URL.RequestURI() != "/v1/time" {
+		t.Fatalf("unexpected request: %#v", captured)
+	}
+	if captured.Header.Get("Authorization") != "" {
+		t.Fatalf("anonymous /v1/time must not send Authorization header, got %q", captured.Header.Get("Authorization"))
+	}
+	if captured.Header.Get("X-Request-Timestamp") != "" {
+		t.Fatalf("anonymous /v1/time must not send X-Request-Timestamp header, got %q", captured.Header.Get("X-Request-Timestamp"))
+	}
+}
+
+func TestEmptyOrWhitespaceIDsFailBeforeHTTP(t *testing.T) {
+	httpCalls := 0
+	transport := roundTripper(func(r *http.Request) (*http.Response, error) {
+		httpCalls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
+	})
+	client, err := NewClient("pk_test_key", "sk_test_secret", WithHTTPClient(transport), WithRetry(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, blank := range []string{"", "   ", "\t\n"} {
+		if _, err := client.Invoices.Get(ctx, blank); err == nil {
+			t.Fatalf("Invoices.Get(%q) must fail", blank)
+		}
+		if _, err := client.Invoices.Cancel(ctx, blank, "reason"); err == nil {
+			t.Fatalf("Invoices.Cancel(%q) must fail", blank)
+		}
+		if _, err := client.Invoices.ConfirmPayment(ctx, blank, "USDT", "TRC20"); err == nil {
+			t.Fatalf("Invoices.ConfirmPayment(%q) must fail", blank)
+		}
+		if _, err := client.Invoices.SimulatePayment(ctx, blank, "paid"); err == nil {
+			t.Fatalf("Invoices.SimulatePayment(%q) must fail", blank)
+		}
+		if _, err := client.Withdrawals.Get(ctx, blank); err == nil {
+			t.Fatalf("Withdrawals.Get(%q) must fail", blank)
+		}
+		if _, err := client.Withdrawals.Cancel(ctx, blank, "reason"); err == nil {
+			t.Fatalf("Withdrawals.Cancel(%q) must fail", blank)
+		}
+		if _, err := client.Withdrawals.SimulateCompletion(ctx, blank); err == nil {
+			t.Fatalf("Withdrawals.SimulateCompletion(%q) must fail", blank)
+		}
+		if _, err := client.Refunds.Get(ctx, blank); err == nil {
+			t.Fatalf("Refunds.Get(%q) must fail", blank)
+		}
+		if _, err := client.Refunds.Simulate(ctx, blank, "completed"); err == nil {
+			t.Fatalf("Refunds.Simulate(%q) must fail", blank)
+		}
+		if _, err := client.PaymentChannels.Get(ctx, blank); err == nil {
+			t.Fatalf("PaymentChannels.Get(%q) must fail", blank)
+		}
+		if _, err := client.PaymentChannels.Block(ctx, blank); err == nil {
+			t.Fatalf("PaymentChannels.Block(%q) must fail", blank)
+		}
+		if _, err := client.PaymentChannels.Unblock(ctx, blank); err == nil {
+			t.Fatalf("PaymentChannels.Unblock(%q) must fail", blank)
+		}
+		if _, err := client.PaymentChannels.SimulateDeposit(ctx, blank, SimulateDepositParams{Amount: "10.00", Currency: "USDT", Network: "TRC20"}); err == nil {
+			t.Fatalf("PaymentChannels.SimulateDeposit(%q) must fail", blank)
+		}
+		if _, err := client.PaymentChannelDeposits.Get(ctx, blank); err == nil {
+			t.Fatalf("PaymentChannelDeposits.Get(%q) must fail", blank)
+		}
+		if _, err := client.Projects.PaymentMethods(ctx, blank); err == nil {
+			t.Fatalf("Projects.PaymentMethods(%q) must fail", blank)
+		}
+	}
+	if httpCalls != 0 {
+		t.Fatalf("empty ID validation must happen before HTTP, got %d requests", httpCalls)
+	}
+}
+
+func TestDefaultClientDoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v1/invoices/inv_1", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	client, err := NewClient("pk_test_key", "sk_test_secret", WithBaseURL(origin.URL), WithRetry(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Invoices.Get(context.Background(), "inv_1")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 APIError without following redirect, got %v", err)
+	}
+	if redirected.Load() != 0 {
+		t.Fatalf("default HTTP client must not follow redirects, target received %d request(s)", redirected.Load())
 	}
 }
